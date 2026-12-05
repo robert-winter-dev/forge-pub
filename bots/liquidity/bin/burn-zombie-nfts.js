@@ -110,7 +110,7 @@ function shortenBurnError(message) {
     const msg = String(message ?? '');
     // Solana: Blockhash der TX war abgelaufen, bevor sie bestätigt wurde – ein
     // Netzwerk-/Timing-Problem, keines mit dem Pool oder dem Guthaben.
-    if (/block height exceeded|has expired/i.test(msg)) return 'Netzwerk-Timeout, wiederhole es morgen';
+    if (/block height exceeded|blockhash not found|has expired/i.test(msg)) return 'Netzwerk-Timeout, wiederhole es morgen';
     if (/insufficient|not enough|too low/i.test(msg))   return 'zu wenig SOL, wiederhole es morgen';
     const short = msg.replace(/\s+/g, ' ').trim().slice(0, 40);
     return short ? `${short}, wiederhole es morgen` : 'Fehler, wiederhole es morgen';

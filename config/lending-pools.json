@@ -20,7 +20,8 @@
       "farbe": "#a78bfa",
       "feeSol": 0.000005,
       "cooldown": false,
-      "zustand": "aktiv",
+      "grund": "liquiditaet",
+      "zustand": "ausgelaufen",
       "pruefung": { "intervallTage": 30, "zeitraumTage": 14, "ausfallTage": 3, "minLiquiditaetUsd": 100000, "minTvlUsd": 100000, "tvlTrend": "nicht_fallend" }
     },
     "kamino-onre": {
@@ -74,8 +75,7 @@
       "farbe": "#f59e0b",
       "feeSol": 0.000105,
       "cooldown": "maybe",
-      "grund": "liquiditaet",
-      "zustand": "ausgelaufen",
+      "zustand": "aktiv",
       "pruefung": { "intervallTage": 30, "zeitraumTage": 14, "ausfallTage": 3, "minLiquiditaetUsd": 100000, "minTvlUsd": 100000, "tvlTrend": "nicht_fallend" }
     }
   }

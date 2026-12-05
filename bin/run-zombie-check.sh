@@ -72,6 +72,17 @@ BURNED="${BURNED:-0}"
 FAILED="${FAILED:-0}"
 SKIPPED="${SKIPPED:-0}"
 
+# CORE#002351: die Anomalie entsteht erst, wenn derselbe NFT in zwei Läufen hintereinander
+# scheitert. Dafür die gescheiterten Mints merken und mit dem vorigen Lauf abgleichen.
+FAILED_MINTS="$(sed -n 's/^\[burn-fail\].* mint=\([^ ]*\) .*/\1/p' "${OUT_FILE}" | sort -u)"
+PREV_FAILED_MINTS="$(node -e 'try{const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const m of s.failedMints??[])console.log(m)}catch{}' "${STATE_JSON}" | sort -u)"
+REPEAT_FAILED="$(comm -12 <(sed '/^$/d' <<<"${FAILED_MINTS}") <(sed '/^$/d' <<<"${PREV_FAILED_MINTS}") | wc -l)"
+# Abgebrochener Lauf (z.B. zu wenig SOL) hat nichts versucht und unterbricht die Folge nicht.
+if [[ "${EXIT_OK}" -eq 0 && -z "${FAILED_MINTS}" ]]; then
+  FAILED_MINTS="${PREV_FAILED_MINTS}"
+fi
+FAILED_MINTS_JSON="$(sed '/^$/d;s/.*/"&"/' <<<"${FAILED_MINTS}" | paste -sd, -)"
+
 if [[ "${EXIT_OK}" -eq 0 ]]; then
   # burn-zombie-nfts.js prüft SOL VOR dem ersten Burn (assertSufficientSol) und bricht
   # dann sauber ab (Exit 1, kein Crash) — jede gefundene Zombie-Position steht dann als
@@ -177,6 +188,8 @@ cat > "${STATE_JSON}" <<JSON
   "count": ${COUNT},
   "burned": ${BURNED},
   "failed": ${FAILED},
+  "failedMints": [${FAILED_MINTS_JSON}],
+  "repeatFailed": ${REPEAT_FAILED},
   "skipped": ${SKIPPED},
   "ok": $([ "${EXIT_OK}" -eq 1 ] && echo "true" || echo "false")
 }

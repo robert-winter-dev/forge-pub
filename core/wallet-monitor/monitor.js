@@ -27,8 +27,10 @@ import { getBotConfig }     from '../../lib/bot-registry.js';
 import { isAutoPayEnabled } from '../../lib/premium-auto-pay-store.js';
 import { PATHS } from '../../config/paths.js';
 import { renderNotification } from '../../lib/notify-render.js';
-import { getLang } from '../../lib/i18n.js';
-import { fetchTokenSignals, classify, buildKnownTokens } from '../../lib/scam-classify.js';
+import { getLang, t } from '../../lib/i18n.js';
+import {
+    fetchTokenSignals, classify, buildKnownTokens, isDueForReport, reportReasonKey,
+} from '../../lib/scam-classify.js';
 import { LOCAL_SERVER } from '../../config/health-config.js';
 import { rpcCallerHeaders } from '../../lib/rpc-caller.js';
 
@@ -262,6 +264,16 @@ for (const col of [['created_at', 'TEXT'], ['liquidity', 'REAL'], ['received_sig
     const exists = db.prepare("SELECT 1 FROM pragma_table_info('unknown_tokens') WHERE name = ?").get(col[0]);
     if (!exists) db.exec(`ALTER TABLE unknown_tokens ADD COLUMN ${col[0]} ${col[1]}`);
 }
+
+// reported_at: when the find was sent as a system message (NULL = not yet). Rows that
+// exist at migration time count as reported, otherwise every old find would be sent
+// again. Column and backfill share one transaction so neither can happen alone.
+db.transaction(() => {
+    const exists = db.prepare("SELECT 1 FROM pragma_table_info('unknown_tokens') WHERE name = 'reported_at'").get();
+    if (exists) return;
+    db.exec('ALTER TABLE unknown_tokens ADD COLUMN reported_at INTEGER');
+    db.exec('UPDATE unknown_tokens SET reported_at = last_seen');
+}).immediate();
 
 // ─── Token-Metadaten via Helius DAS (durch Nexus) ────────────────────────────
 //
@@ -646,13 +658,6 @@ try {
             }
         }
 
-        // Vor dem Upsert merken, welche (wallet_id, mint)-Paare schon bekannt sind —
-        // nur was hier fehlt, ist in diesem Lauf neu und potenziell eine System-
-        // Message wert (Datengrundlage für den Reiter "Auffällig", siehe oben).
-        const existingPairs = new Set(
-            db.prepare('SELECT wallet_id, mint FROM unknown_tokens').all()
-              .map(r => `${r.wallet_id}::${r.mint}`)
-        );
         const metaByMint = new Map(
             db.prepare('SELECT mint, symbol, name FROM token_meta').all()
               .map(r => [r.mint, { symbol: r.symbol, name: r.name }])
@@ -680,7 +685,8 @@ try {
                 received_at  = COALESCE(excluded.received_at,  unknown_tokens.received_at),
                 last_seen    = excluded.last_seen
         `);
-        const stmtDropWallet = db.prepare('DELETE FROM unknown_tokens WHERE wallet_id = ?');
+        const stmtStored = db.prepare('SELECT mint FROM unknown_tokens WHERE wallet_id = ?');
+        const stmtDropMint = db.prepare('DELETE FROM unknown_tokens WHERE wallet_id = ? AND mint = ?');
 
         db.transaction(() => {
             for (const [walletId, mints] of unknownByWallet) {
@@ -688,7 +694,10 @@ try {
                 // sonst zeigt die Oberfläche dauerhaft Token an, die es nicht mehr gibt.
                 // Nur für Wallets, die in DIESEM Lauf erfolgreich gelesen wurden —
                 // sonst würde ein RPC-Fehler die Liste fälschlich leeren.
-                stmtDropWallet.run(walletId);
+                // Nur diese löschen: first_seen und reported_at müssen den Lauf überleben.
+                for (const { mint } of stmtStored.all(walletId)) {
+                    if (!Object.hasOwn(mints, mint)) stmtDropMint.run(walletId, mint);
+                }
                 for (const [mint, entry] of Object.entries(mints)) {
                     const jup = unknownPrices[mint];
                     const rcv = receives.get(`${walletId}::${mint}`) ?? null;
@@ -730,11 +739,15 @@ try {
                 return whitelistByWallet.get(walletId);
             };
 
-            const findsByWallet = new Map(); // wallet_id → [{ label, dupSymbol, value }]
+            const findsByWallet = new Map(); // wallet_id → [{ mint, label, reason, value }]
+            const stmtReportState = db.prepare(
+                'SELECT first_seen, reported_at FROM unknown_tokens WHERE wallet_id = ? AND mint = ?'
+            );
             for (const [walletId, mints] of unknownByWallet) {
                 const { mints: knownMints, symbols: knownSymbols } = getWalletWhitelist(walletId);
                 for (const [mint, entry] of Object.entries(mints)) {
-                    if (existingPairs.has(`${walletId}::${mint}`)) continue; // schon bekannt
+                    const state = stmtReportState.get(walletId, mint);
+                    if (!state || state.reported_at != null) continue; // schon gemeldet
                     if (knownMints.has(mint)) continue; // Pool-Token/Positions-NFT, kein Fund
                     const meta = metaByMint.get(mint) ?? { symbol: null, name: null };
                     // Volle Signale durchreichen, nicht nur den Preis: sonst sieht die
@@ -744,12 +757,15 @@ try {
                         unknownPrices[mint] ?? null,
                         knownSymbols,
                     );
-                    if (cl.tier !== 'BURN' && cl.tier !== 'REVIEW') continue;
+                    // Funde ohne Namen und Preis warten erst ab (eigenes Positions-NFT,
+                    // dessen Zeile der Bot noch nicht geschrieben hat). Nicht fällig
+                    // heißt: reported_at bleibt NULL, ein späterer Lauf prüft erneut.
+                    if (!isDueForReport(cl, { firstSeen: state.first_seen, now })) continue;
                     if (!findsByWallet.has(walletId)) findsByWallet.set(walletId, []);
                     findsByWallet.get(walletId).push({
-                        label: meta.symbol ?? meta.name ?? `${mint.slice(0, 8)}…`,
-                        dupSymbol: cl.dupSymbol,
-                        susReason: cl.susReason,
+                        mint,
+                        label: meta.symbol || meta.name || `${mint.slice(0, 8)}…`,
+                        reason: reportReasonKey(cl),
                         value: cl.value,
                     });
                 }
@@ -758,14 +774,9 @@ try {
             for (const [walletId, finds] of findsByWallet) {
                 const wallet = config.wallets.find(w => w.id === walletId);
                 if (!wallet) continue;
-                // Der Grund steht jetzt nicht mehr zwingend fest: seit dem
-                // Jupiter-Urteil kann ein Fund auffällig sein, OHNE ein bekanntes
-                // Token zu imitieren. „Imitat von null“ wäre die Folge gewesen.
                 const list = finds
                     .map(f => {
-                        const why = f.dupSymbol
-                            ? `Imitat von „${f.dupSymbol}“`
-                            : 'von Jupiter als verdächtig eingestuft';
+                        const why = t(f.reason.key, f.reason.params);
                         return f.value != null
                             ? `${f.label} (${why}, ~${f.value.toFixed(2)} USDC)`
                             : `${f.label} (${why})`;
@@ -780,7 +791,7 @@ try {
                     getLang(),
                 );
                 try {
-                    await fetch(config.notifyUrl, {
+                    const res = await fetch(config.notifyUrl, {
                         method:  'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body:    JSON.stringify({
@@ -791,6 +802,12 @@ try {
                             message, msgKey, params,
                         }),
                     });
+                    if (!res.ok) throw new Error(`notify HTTP ${res.status}`);
+                    // Erst nach erfolgreichem Senden merken, sonst ginge die Meldung verloren.
+                    const stmtReported = db.prepare(
+                        'UPDATE unknown_tokens SET reported_at = ? WHERE wallet_id = ? AND mint = ?'
+                    );
+                    for (const f of finds) stmtReported.run(now, walletId, f.mint);
                     console.log(`[wallet-monitor] Scam-Token-Meldung gesendet: ${wallet.label} (${finds.length} neu)`);
                 } catch (err) {
                     console.error(`[wallet-monitor] Scam-Token-Meldung fehlgeschlagen: ${err.message}`);

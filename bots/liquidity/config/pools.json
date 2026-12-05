@@ -2467,5 +2467,59 @@
     "tvlExitThreshold": 70000,
     "poolType": "rwa",
     "active": false
+  },
+  {
+    "id": "liq-mstrx-sol",
+    "protocol": "orca",
+    "address": "Fxy48ggDe67R8189bnmcsAtdhTMHhFHpMGUXc7CfJH4e",
+    "pair": "SOL/MSTRx",
+    "displayPair": "MSTRx/SOL",
+    "tokenA": "So11111111111111111111111111111111111111112",
+    "tokenB": "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ",
+    "decimalsA": 9,
+    "decimalsB": 8,
+    "feeTier": 0.3,
+    "tickSpacing": 64,
+    "volatilePair": true,
+    "quotePricePoolId": "liq-sol-usdc",
+    "quoteTokenMint": "So11111111111111111111111111111111111111112",
+    "capitalUSDC": 0,
+    "rangeOverride": {
+      "mode": "fixed",
+      "fixedPct": 5
+    },
+    "stopLossPctOpen": 0.7,
+    "aprAlertDisabled": true,
+    "tvlWarnThreshold": 72000,
+    "tvlExitThreshold": 36000,
+    "poolType": "rwa",
+    "active": false
+  },
+  {
+    "id": "liq-jto-sol",
+    "protocol": "orca",
+    "address": "2UhFnySoJi6c89aydGAGS7ZRemo2dbkFRhvSJqDX4gHJ",
+    "pair": "SOL/JTO",
+    "displayPair": "JTO/SOL",
+    "tokenA": "So11111111111111111111111111111111111111112",
+    "tokenB": "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+    "decimalsA": 9,
+    "decimalsB": 9,
+    "feeTier": 0.3,
+    "tickSpacing": 64,
+    "volatilePair": true,
+    "quotePricePoolId": "liq-sol-usdc",
+    "quoteTokenMint": "So11111111111111111111111111111111111111112",
+    "capitalUSDC": 0,
+    "rangeOverride": {
+      "mode": "fixed",
+      "fixedPct": 5
+    },
+    "stopLossPctOpen": 0.7,
+    "aprAlertDisabled": true,
+    "tvlWarnThreshold": 91000,
+    "tvlExitThreshold": 46000,
+    "poolType": "volatil_2",
+    "active": false
   }
 ]
