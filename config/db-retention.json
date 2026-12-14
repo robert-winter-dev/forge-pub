@@ -6,9 +6,10 @@
   "vacuum": { "minFreeRatio": 0.3, "minDbMb": 20 },
   "databases": {
     "liquiditybot.db": {
-      "maxMb": 400,
+      "maxMb": 500,
       "tables": {
         "opportunity_scores":   { "column": "recorded_at",  "unit": "ms", "retentionDays": 30,  "prune": "pruneScoreHistories (export.js, stündlich; Slope-Historie)" },
+        "edge_history":        { "column": "recorded_at",  "unit": "ms", "retentionDays": 30,  "prune": "pruneScoreHistories (export.js, stündlich; Edge-Verlauf, LIQ#001114)" },
         "chance_history":      { "column": "recorded_at",  "unit": "ms", "retentionDays": 30,  "prune": "pruneScoreHistories (export.js, stündlich; Chance-Verlauf, LIQ#001953)" },
         "pool_score_history":   { "column": "recorded_at",  "unit": "ms", "retentionDays": 30,  "prune": "pruneScoreHistories (export.js) + pool-explorer.js" },
         "advisor_log":          { "column": "recorded_at",  "unit": "ms", "retentionDays": 14,  "prune": "pruneAdvisorLog, nur pool-explorer.js (im Fork nicht vorhanden)" },
@@ -18,7 +19,7 @@
         "rebalance_history":    { "column": "rebalanced_at","unit": "ms", "retentionDays": 730, "prune": "bot.js täglich" },
         "advisor_decisions":    { "column": "created_at",   "unit": "ms", "retentionDays": 730, "prune": "bot.js täglich" },
         "pool_stats":           { "unbounded": true, "reason": "viele Leser (economic-scorer first_at, dataDays); Kürzen ändert Verhalten, eigenes Ticket nötig (KB db-wachstum-retention)" },
-        "volume_hourly":        { "unbounded": true, "reason": "ca. 5 MB/Jahr, Stundenwerte je Pool" }
+        "volume_hourly":        { "unbounded": true, "reason": "Stundenwerte je Pool, ca. 90 MB/Jahr bei 106 Pools (Stand 07.12.2026, LIQ#002373)" }
       }
     },
     "lendingbot.db": {

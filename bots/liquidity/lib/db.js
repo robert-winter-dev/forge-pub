@@ -445,8 +445,9 @@ function initSchema(db) {
         CREATE INDEX IF NOT EXISTS idx_pool_stats_pool_time
             ON pool_stats(pool_id, recorded_at DESC);
 
-        CREATE INDEX IF NOT EXISTS idx_volume_hourly_pool_time
-            ON volume_hourly(pool_id, ts DESC);
+        -- Duplicate of the UNIQUE(pool_id, ts) autoindex, which SQLite also reads backwards
+        -- (LIQ#002373, KB Core/db-wachstum-retention.md). Drops it from existing installs.
+        DROP INDEX IF EXISTS idx_volume_hourly_pool_time;
 
         CREATE INDEX IF NOT EXISTS idx_portfolio_history_time
             ON portfolio_history(recorded_at DESC);
@@ -637,7 +638,6 @@ function migrateSchema(db) {
                 volume_usd REAL    NOT NULL,
                 UNIQUE(pool_id, ts)
             );
-            CREATE INDEX idx_volume_hourly_pool_time ON volume_hourly(pool_id, ts DESC);
         `);
         console.log('[db] Migration: Tabelle volume_hourly angelegt.');
     }

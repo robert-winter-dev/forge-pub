@@ -250,6 +250,27 @@ export function checkTokenInfoTranslations(dataOverride = null) {
     return violations;
 }
 
+// The automatic pool import writes no mapping entry (LIQ#002343), so a new token would silently
+// have no chart link and no sentiment. "No listing" is valid, but must be written as symbol: null.
+const TV_SYMBOLS_PATH = path.join(__dirname, '..', 'config', 'tv-symbols.json');
+
+/**
+ * @returns {string[]} leere Liste = alles OK (auch ohne tv-symbols.json, so im öffentlichen Fork).
+ */
+export function checkTvSymbolEntries(poolsOverride = null, file = TV_SYMBOLS_PATH) {
+    let tokens;
+    try {
+        tokens = JSON.parse(readFileSync(file, 'utf8')).tokens ?? {};
+    } catch (err) {
+        return err.code === 'ENOENT' ? [] : [`tv-symbols.json nicht lesbar: ${err.message}`];
+    }
+    return loadPoolsOrThrow(poolsOverride)
+        .filter(p => p.protocol === 'orca')
+        .flatMap(p => [p.tokenA, p.tokenB]
+            .filter(mint => !tokens[mint])
+            .map(mint => `${p.id}: Eintrag für Mint ${mint} fehlt in tv-symbols.json (ohne Listing: symbol null)`));
+}
+
 // Pflichtfelder jedes pool_stats-Schreibers (LIQ#000774). insertPoolStats() (lib/db.js)
 // setzt fehlende Felder still auf null; export.js nimmt für die NP-Schätzung aber die
 // NEUESTE Zeile — ohne diese Felder fällt sie bis zur nächsten vollständigen Zeile auf
