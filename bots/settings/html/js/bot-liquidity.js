@@ -491,10 +491,11 @@ function _parseCleanupCfg(cfg) {
     // Reinvest (LIQ#000988): fehlender Schlüssel = Deaktiviert, Grenzen mit den Bot-Defaults
     // (lib/reinvest-rules.js). Ein unbekannter Modus zählt als Deaktiviert.
     const rawMode = String(cfg.CLEANUP_REINVEST_MODE ?? 'off').trim().toLowerCase();
-    const reinvestMode = ['pnl', 'edge'].includes(rawMode) ? rawMode : 'off';
+    const reinvestMode = ['pnl', 'edge', 'pool'].includes(rawMode) ? rawMode : 'off';
+    const reinvestPool = String(cfg.CLEANUP_REINVEST_POOL ?? '').trim();
     const reinvestMin = (() => { const v = parseFloat(cfg.CLEANUP_REINVEST_MIN_USDC ?? '10'); return v >= 1 ? v : 10; })();
     const reinvestMax = (() => { const v = parseFloat(cfg.CLEANUP_REINVEST_MAX_USDC ?? '200'); return v > reinvestMin ? v : Math.max(200, reinvestMin + 1); })();
-    return { dustEnabled, dustMin, dustMax, reinvestMode, reinvestMin, reinvestMax };
+    return { dustEnabled, dustMin, dustMax, reinvestMode, reinvestPool, reinvestMin, reinvestMax };
 }
 
 async function _loadAndRenderCleanupRow(wrap) {
@@ -508,13 +509,21 @@ async function _loadAndRenderCleanupRow(wrap) {
     // weiter, nicht per Klick änderbar", nicht als "deaktiviert".
     // Min./Max. Einzahlung (bis LIQ#000937 im Reiter „Manuell") sind ersatzlos entfallen:
     // Neues Kapital kommt nur über „Einzahlen“, der Bot eröffnet nur noch wieder.
+    // Pool name for the summary; without premium data there is no name and the id is shown.
+    let poolName = parsed.reinvestPool;
+    if (parsed.reinvestMode === 'pool') {
+        try {
+            const r = await fetch('/api/config/liquiditybot/reinvest-status');
+            if (r.ok) poolName = (await r.json()).preview?.names?.[parsed.reinvestPool] ?? poolName;
+        } catch { /* keep the id */ }
+    }
     const botInactive = _ctx.getStatus?.(SVC_ID) !== 'active';
     wrap.innerHTML = `
         <table class="wallet-action-table">
             <tbody>
                 <tr>
                     <td class="wat-label">${tr('sliq.cleanup', 'Cleanup')}</td>
-                    <td class="wat-info wat-muted">${_esc(_cleanupSummary(parsed))}</td>
+                    <td class="wat-info wat-muted">${_esc(_cleanupSummary(parsed, poolName))}</td>
                     <td class="wat-action">
                         <button class="btn btn-secondary btn-sm" id="sys-cleanup-manage-btn" ${botInactive ? 'disabled' : ''}>${tr('sb.manage', 'Verwalten')}</button>
                     </td>
@@ -526,15 +535,16 @@ async function _loadAndRenderCleanupRow(wrap) {
 }
 
 // Kurzfassung für die Zeilen-Vorschau: Dust und Reinvest (LIQ#000988).
-function _cleanupSummary(parsed) {
+function _cleanupSummary(parsed, poolName) {
     const dust = `${tr('sliq.dust', 'Dust')} ${parsed.dustEnabled ? tr('sliq.dust_on', 'aktiv') : tr('sliq.dust_off', 'aus')}`;
-    const reinvest = `${tr('sliq.reinvest', 'Reinvest')} ${_reinvestModeLabel(parsed.reinvestMode)}`;
+    const reinvest = `${tr('sliq.reinvest', 'Reinvest')} ${_reinvestModeLabel(parsed.reinvestMode)}${parsed.reinvestMode === 'pool' ? `: ${poolName}` : ''}`;
     return `${dust} · ${reinvest}`;
 }
 
 function _reinvestModeLabel(mode) {
     if (mode === 'pnl')  return tr('sliq.reinvest_mode_pnl', 'Bester PnL (24h)');
     if (mode === 'edge') return tr('sliq.reinvest_mode_edge', 'Bester Edge (24h)');
+    if (mode === 'pool') return tr('sliq.reinvest_mode_pool', 'Fester Pool');
     return tr('sliq.dust_off', 'aus');
 }
 
@@ -706,16 +716,16 @@ function _wireDustTab(modalEl) {
 }
 
 // ── Reinvest (LIQ#000988) ────────────────────────────────────────────────────
-// Deaktiviert · Bester PnL · Bester Edge, dazu Unter-/Obergrenze je Lauf. Premium-Funktion:
+// Deaktiviert · Bester PnL · Bester Edge · Fester Pool (LIQ#002545), dazu Unter-/Obergrenze je Lauf. Premium-Funktion:
 // ohne aktuelle Premium-Daten sind die Modi gesperrt (nur „Deaktiviert“ bleibt wählbar,
 // damit ein früher gesetzter Modus abschaltbar bleibt). Die Route erzwingt dasselbe serverseitig.
 function _reinvestTabHtml(cfgParsed, premium) {
-    const { reinvestMode, reinvestMin, reinvestMax } = cfgParsed;
+    const { reinvestMode, reinvestPool, reinvestMin, reinvestMax } = cfgParsed;
     const locked = !premium.available;
     // Vorschau: in welchen Pool ginge Reinvest mit dieser Option jetzt? Dezent, in Farbe und Schrift
     // wie der Text neben dem (i) (.cu-panel-desc). Ohne Premium-Daten gibt es keine Vorschau.
     const previewFor = mode => {
-        if (!premium.available || !premium.preview) return '';
+        if (mode === 'pool' || !premium.available || !premium.preview) return '';
         const target = premium.preview[mode];
         const text = target ? target.name : tr('sliq.reinvest_preview_none', 'aktuell kein passender Pool');
         return ` <span class="cu-preview" style="font-size:0.82rem;color:var(--text-muted)" data-preview-mode="${mode}">${_esc(text)}</span>`;
@@ -725,6 +735,21 @@ function _reinvestTabHtml(cfgParsed, premium) {
                 <input type="radio" name="cleanup-reinvest-mode" value="${value}" ${reinvestMode === value ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
                 <span>${label}${value === 'off' ? '' : previewFor(value)}</span>
             </label>`;
+    // Fixed pool: only pools with an open position are selectable. A saved pool without one stays
+    // listed (the choice is kept), with a text hint that nothing is invested meanwhile.
+    const openPools = premium.preview?.openPools ?? [];
+    const savedMissing = !locked && reinvestPool && !openPools.some(p => p.poolId === reinvestPool);
+    const missingName = savedMissing ? (premium.preview?.names?.[reinvestPool] ?? reinvestPool) : '';
+    const poolOptions = [
+        `<option value="">${tr('sliq.reinvest_pool_choose', 'Pool wählen …')}</option>`,
+        ...openPools.map(p => `<option value="${_esc(p.poolId)}" ${p.poolId === reinvestPool ? 'selected' : ''}>${_esc(p.name)}</option>`),
+        savedMissing ? `<option value="${_esc(reinvestPool)}" selected>${_esc(missingName)} (${tr('sliq.reinvest_pool_no_position_short', 'keine offene Position')})</option>` : '',
+    ].join('');
+    const poolSelect = `
+            <div style="padding-left:1.6rem">
+                <select id="cu-reinvest-pool" ${locked || reinvestMode !== 'pool' ? 'disabled' : ''} aria-label="${tr('sliq.reinvest_mode_pool', 'Fester Pool')}" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:0.3rem 0.5rem;border-radius:5px;font-size:0.875rem">${poolOptions}</select>
+                ${savedMissing && reinvestMode === 'pool' ? `<p style="margin:0.3rem 0 0;font-size:0.76rem;color:var(--danger)">&#9888; ${tr('sliq.reinvest_pool_missing', 'Der gewählte Pool hat gerade keine offene Position. Es wird nichts investiert, bis er wieder eine hat.')}</p>` : ''}
+            </div>`;
     const lockNote = locked ? `
             <p class="modal-feedback error" style="margin:0;font-size:0.8rem" id="cu-reinvest-lock">
                 <span class="info-tip-label" data-tooltip-title="${_esc(tr('sliq.reinvest', 'Reinvest'))}"
@@ -734,14 +759,16 @@ function _reinvestTabHtml(cfgParsed, premium) {
     const inputStyle = 'width:90px;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:0.3rem 0.5rem;border-radius:5px;font-size:0.875rem';
     return `
         ${_cuDescHtml(
-            tr('sliq.reinvest_desc', 'Zahlt freies USDC aus dem Wallet in den Pool mit dem besten PnL oder Edge ein.'),
+            tr('sliq.reinvest_desc', 'Zahlt freies USDC aus dem Wallet in den Pool mit dem besten PnL oder Edge oder in einen fest gewählten Pool ein.'),
             tr('sliq.reinvest', 'Reinvest'),
-            tr('sliq.reinvest_tip', 'Nach jedem Cleanup-Lauf wird freies USDC aus dem Wallet in eine bereits bestehende Position eingezahlt: in den Pool mit dem höchsten PnL der letzten 24 Stunden oder dem höchsten Edge (24-Stunden-Prognose), jeweils wie in der Opportunity-Tabelle. Der Wert muss mindestens 0 sein. Es wird nie eine neue Position eröffnet. Haben zwei Pools denselben Wert, entscheidet der jeweils andere Wert, bei erneutem Gleichstand wird nichts investiert. Rechts neben der Option steht der Pool, in den jetzt investiert würde. Untergrenze: darunter wird nichts investiert. Obergrenze: höchster Betrag je Lauf.')
+            tr('sliq.reinvest_tip', 'Nach jedem Cleanup-Lauf wird freies USDC aus dem Wallet in eine bereits bestehende Position eingezahlt: in den Pool mit dem höchsten PnL der letzten 24 Stunden oder dem höchsten Edge (24-Stunden-Prognose), jeweils wie in der Opportunity-Tabelle. Der Wert muss mindestens 0 sein. Es wird nie eine neue Position eröffnet. Bei „Fester Pool“ wählst du den Pool selbst aus allen Pools mit offener Position, ohne Mindestwert. Hat er keine offene Position mehr, wird nichts investiert und auf keinen anderen Pool ausgewichen. Haben zwei Pools denselben Wert, entscheidet der jeweils andere Wert, bei erneutem Gleichstand wird nichts investiert. Rechts neben der Option steht der Pool, in den jetzt investiert würde. Untergrenze: darunter wird nichts investiert. Obergrenze: höchster Betrag je Lauf.')
         )}
         <div class="cu-panel-body" style="display:flex;flex-direction:column;gap:0.6rem">
             ${radio('off',  tr('sliq.reinvest_mode_off',  'Deaktiviert'), false)}
             ${radio('pnl',  tr('sliq.reinvest_mode_pnl',  'Bester PnL (24h)'),  locked)}
             ${radio('edge', tr('sliq.reinvest_mode_edge', 'Bester Edge (24h)'), locked)}
+            ${radio('pool', tr('sliq.reinvest_mode_pool', 'Fester Pool'), locked)}
+            ${poolSelect}
             <div style="border-top:1px solid var(--border);padding-top:0.6rem;display:flex;gap:1rem;">
                 <div style="flex:1">
                     <label style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:0.3rem;color:var(--text-muted)">${tr('sliq.lower_bound', 'Untergrenze')}</label>
@@ -768,6 +795,7 @@ function _reinvestTabHtml(cfgParsed, premium) {
 function _wireReinvestTab(modalEl, premium) {
     const minInput = modalEl.querySelector('#cu-reinvest-min');
     const maxInput = modalEl.querySelector('#cu-reinvest-max');
+    const poolSelect = modalEl.querySelector('#cu-reinvest-pool');
     const validate = () => {
         if (!premium.available) return null;  // gesperrt: gespeichert werden kann nur „Deaktiviert“
         const minVal = parseFloat(minInput?.value ?? '');
@@ -775,10 +803,22 @@ function _wireReinvestTab(modalEl, premium) {
         if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal < 1 || minVal >= maxVal) {
             return tr('sliq.reinvest_bounds', 'Untergrenze mindestens 1 USDC und kleiner als die Obergrenze.');
         }
+        const mode = modalEl.querySelector('input[name="cleanup-reinvest-mode"]:checked')?.value;
+        if (mode === 'pool') {
+            const id = poolSelect?.value ?? '';
+            if (!(premium.preview?.openPools ?? []).some(p => p.poolId === id)) {
+                return tr('sliq.reinvest_pool_required', 'Wähle einen Pool mit offener Position.');
+            }
+        }
         return null;
     };
     minInput?.addEventListener('input', () => modalEl._cuRefreshSave?.());
     maxInput?.addEventListener('input', () => modalEl._cuRefreshSave?.());
+    poolSelect?.addEventListener('change', () => modalEl._cuRefreshSave?.());
+    modalEl.querySelectorAll('input[name="cleanup-reinvest-mode"]').forEach(el => el.addEventListener('change', () => {
+        if (poolSelect) poolSelect.disabled = el.value !== 'pool';
+        modalEl._cuRefreshSave?.();
+    }));
     return validate;
 }
 
@@ -786,12 +826,13 @@ async function _saveReinvest(wrap) {
     const fb       = document.getElementById('cu-modal-feedback');
     const selected = document.querySelector('input[name="cleanup-reinvest-mode"]:checked');
     if (!selected) return;
-    const mode   = selected.value;  // off | pnl | edge
+    const mode   = selected.value;  // off | pnl | edge | pool
     const minVal = parseFloat(document.getElementById('cu-reinvest-min')?.value ?? '');
     const maxVal = parseFloat(document.getElementById('cu-reinvest-max')?.value ?? '');
 
     // Ohne Premium ist nur „Deaktiviert“ speicherbar (Grenzen bleiben unangetastet).
     const body = { CLEANUP_REINVEST_MODE: mode };
+    if (mode === 'pool') body.CLEANUP_REINVEST_POOL = document.getElementById('cu-reinvest-pool')?.value ?? '';
     if (!document.getElementById('cu-reinvest-min')?.disabled) {
         if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal < 1 || minVal >= maxVal) {
             if (fb) { fb.textContent = tr('sliq.reinvest_bounds', 'Untergrenze mindestens 1 USDC und kleiner als die Obergrenze.'); fb.className = 'modal-feedback error'; }

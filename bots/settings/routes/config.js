@@ -40,6 +40,7 @@ const NO_RESTART_KEYS = new Set([
     'CLEANUP_DUST_MIN_USDC',
     'CLEANUP_DUST_MAX_USDC',
     'CLEANUP_REINVEST_MODE',
+    'CLEANUP_REINVEST_POOL',
     'CLEANUP_REINVEST_MIN_USDC',
     'CLEANUP_REINVEST_MAX_USDC',
     // LendingBot – Auto-Deploy: werden per loadAutoDeployConfig() pro Zyklus frisch gelesen
@@ -69,7 +70,7 @@ const router = Router();
 // ── GET /api/config/liquiditybot/reinvest-status ──────────────────────────────
 // Premium-Sperre des Cleanup-Reiters „Reinvest“ (LIQ#000988): stehen aktuelle Premium-Daten
 // (Edge) zur Verfügung? Gleiche Prüfung wie im Cleanup-Lauf selbst (lib/reinvest-rules.js).
-// Liefert außerdem die Vorschau des Zielpools je Modus für die Anzeige im Reiter.
+// Liefert außerdem die Vorschau des Zielpools je Modus und die Pools mit offener Position.
 router.get('/liquiditybot/reinvest-status', (_req, res) => {
     const { available, reason, source } = readEdgeSnapshot();
     // preview: in welchen Pool ginge Reinvest je Modus jetzt (vom Export geschrieben), null ohne Premium.
@@ -125,6 +126,7 @@ router.put('/:bot', (req, res) => {
             mode,
             minUsdc: numOr(merged.CLEANUP_REINVEST_MIN_USDC, REINVEST_DEFAULT_MIN_USDC),
             maxUsdc: numOr(merged.CLEANUP_REINVEST_MAX_USDC, REINVEST_DEFAULT_MAX_USDC),
+            poolId:  merged.CLEANUP_REINVEST_POOL,
         });
         if (!check.ok) {
             return res.status(400).json({ error: t('api.config.reinvest_invalid', { reason: check.message }) });
@@ -134,6 +136,13 @@ router.put('/:bot', (req, res) => {
             const edge = readEdgeSnapshot();
             if (!edge.available) {
                 return res.status(403).json({ error: t('api.config.reinvest_premium', { reason: edge.reason }) });
+            }
+        }
+        // Fixed pool: it must have an open position right now (list written by the bot's export).
+        if (mode === 'pool' && (newMode === 'pool' || updates.CLEANUP_REINVEST_POOL != null)) {
+            const open = readReinvestPreview()?.openPools ?? [];
+            if (!open.some(p => p.poolId === merged.CLEANUP_REINVEST_POOL)) {
+                return res.status(400).json({ error: t('api.config.reinvest_no_position') });
             }
         }
     }

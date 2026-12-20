@@ -295,6 +295,7 @@
   "api.bots.capital_open": "Der Bot hat noch investiertes Kapital (offene Position) – erst auszahlen, dann den Dienst stoppen.",
   "api.config.field_forbidden": "Feld '{field}' darf hier nicht gesetzt werden. Nutze /api/keys.",
   "api.config.reinvest_invalid": "Reinvest-Einstellung ungültig: {reason}.",
+  "api.config.reinvest_no_position": "Der gewählte Pool hat keine offene Position.",
   "api.config.reinvest_premium": "Reinvest ist eine Premium-Funktion und braucht aktuelle Premium-Daten ({reason}).",
   "api.keys.unknown_field": "Unbekanntes Feld: {field}",
   "api.i18n.unsupported_lang": "Sprache \"{lang}\" nicht unterstützt",

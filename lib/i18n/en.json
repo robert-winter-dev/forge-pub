@@ -295,6 +295,7 @@
   "api.bots.capital_open": "The bot still holds invested capital (open position) – withdraw first, then stop the service.",
   "api.config.field_forbidden": "Field '{field}' cannot be set here. Use /api/keys.",
   "api.config.reinvest_invalid": "Invalid reinvest setting: {reason}.",
+  "api.config.reinvest_no_position": "The selected pool has no open position.",
   "api.config.reinvest_premium": "Reinvest is a premium feature and needs current premium data ({reason}).",
   "api.keys.unknown_field": "Unknown field: {field}",
   "api.i18n.unsupported_lang": "Language \"{lang}\" is not supported",

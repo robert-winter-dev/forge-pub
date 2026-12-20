@@ -1,7 +1,8 @@
 /**
  * FORGE Liquidity – Cleanup > Reinvest (LIQ#000988): Planung und Ausführung.
  *
- * Freies Wallet-USDC wird in den Pool mit dem besten PnL oder Edge eingezahlt — ausschließlich
+ * Freies Wallet-USDC wird in den Pool mit dem besten PnL oder Edge bzw. in den fest gewählten
+ * Pool (LIQ#002545) eingezahlt — ausschließlich
  * in eine BESTEHENDE, offene Position. 🔒 Reinvest eröffnet nie eine Position (Open-only-Regel,
  * LIQ#000937). Abgesichert an mehreren Stellen:
  *
@@ -42,13 +43,15 @@ const fmt = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '—');
  * Kandidaten sind NUR Pools mit aktuell offener Position.
  *
  * @param {object} deps  pools, isPoolEnabled, getOpenPosition, exitBlock, checkEligibility, pnl24h
- * @param {'pnl'|'edge'} mode
+ * @param {'pnl'|'edge'|'pool'} mode
  * @param {{byPool: Object<string, number|null>}} edge
+ * @param {string|null} [poolId]  only for mode 'pool': the selected pool, all others are ignored
  */
-export function pickReinvestCandidate(deps, mode, edge) {
+export function pickReinvestCandidate(deps, mode, edge, poolId = null) {
     const candidates = [];
     const excluded = [];
     for (const pool of deps.pools) {
+        if (mode === 'pool' && pool.id !== poolId) continue;
         const name = pool.displayLabel ?? pool.displayPair ?? pool.pair ?? pool.id;
         if (!deps.isPoolEnabled(pool)) { excluded.push(`${name}: gesperrt`); continue; }
         const pos = deps.getOpenPosition(pool.id);
@@ -59,7 +62,7 @@ export function pickReinvestCandidate(deps, mode, edge) {
         if (!elig.ok) { excluded.push(`${name}: ${elig.reason}`); continue; }
         candidates.push({ poolId: pool.id, name, pnl: deps.pnl24h(pos), edge: edge.byPool[pool.id] ?? null });
     }
-    return { sel: selectReinvestTarget({ mode, candidates }), candidates, excluded };
+    return { sel: selectReinvestTarget({ mode, candidates, poolId }), candidates, excluded };
 }
 
 /**
@@ -68,14 +71,20 @@ export function pickReinvestCandidate(deps, mode, edge) {
  * Wiedereröffnungs-Wartestand, das sind Momentaufnahmen des Laufs, nicht der Wahl.
  * Der Export schreibt das Ergebnis als `reinvestPreview` in die data.json.
  *
- * @returns {{pnl: {poolId: string, name: string}|null, edge: {poolId: string, name: string}|null}}
+ * @returns {{pnl: {poolId: string, name: string}|null, edge: {poolId: string, name: string}|null,
+ *            openPools: {poolId: string, name: string}[], names: Object<string, string>}}
  */
 export function previewReinvestTargets(deps, edge) {
     const one = mode => {
         const { sel } = pickReinvestCandidate(deps, mode, edge);
         return sel.target ? { poolId: sel.target.poolId, name: sel.target.name } : null;
     };
-    return { pnl: one('pnl'), edge: one('edge') };
+    const names = Object.fromEntries(deps.pools.map(p => [p.id, p.displayLabel ?? p.displayPair ?? p.pair ?? p.id]));
+    const openPools = deps.pools
+        .filter(p => deps.getOpenPosition(p.id))
+        .map(p => ({ poolId: p.id, name: names[p.id] }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    return { pnl: one('pnl'), edge: one('edge'), openPools, names };
 }
 
 /**
@@ -112,7 +121,7 @@ export function exitBlockFor(db, logPrefix = '[cleanup:reinvest]') {
  * @param {(pool) => number} deps.remainingCapacity      Rest bis Max Investment (Infinity = keins)
  * @param {() => string[]} deps.pendingReopens           Pools, die gerade auf eine Wiedereröffnung warten
  * @param {(msg: string) => void} deps.log
- * @param {{mode: 'off'|'pnl'|'edge', minUsdc: number, maxUsdc: number, invalid: string|null}} cfg
+ * @param {{mode: 'off'|'pnl'|'edge'|'pool', poolId?: string|null, minUsdc: number, maxUsdc: number, invalid: string|null}} cfg
  * @returns {Promise<{action: 'skip', reason: string} |
  *                   {action: 'invest', pool: object, pos: object, usdc: number, mode: string,
  *                    target: object, tie: boolean, note: string}>}
@@ -124,7 +133,8 @@ export async function planReinvest(deps, cfg) {
     if (cfg.invalid) return skip('invalid_config', `Reinvest: Einstellung ungültig (${cfg.invalid}) – wie „Deaktiviert“ behandelt.`);
     if (cfg.mode === 'off') return skip('off', 'Reinvest: deaktiviert.');
 
-    const modeLabel = cfg.mode === 'pnl' ? `Bester PnL (${REINVEST_PNL_WINDOW.id})` : `Bester Edge (${REINVEST_EDGE_WINDOW})`;
+    const modeLabel = cfg.mode === 'pool' ? 'Fester Pool'
+        : cfg.mode === 'pnl' ? `Bester PnL (${REINVEST_PNL_WINDOW.id})` : `Bester Edge (${REINVEST_EDGE_WINDOW})`;
 
     // Premium-Sperre: ohne aktuelle Premium-Daten (bzw. auf dem Master ohne eigene Berechnung)
     // wird nichts investiert. Die Route in den Settings verhindert schon das Setzen des Modus,
@@ -148,7 +158,7 @@ export async function planReinvest(deps, cfg) {
     }
 
     // Kandidaten: NUR Pools mit aktuell offener Position.
-    const { sel, excluded } = pickReinvestCandidate(deps, cfg.mode, edge);
+    const { sel, excluded } = pickReinvestCandidate(deps, cfg.mode, edge, cfg.poolId);
     if (excluded.length) log(`Reinvest: ausgeschlossen – ${excluded.join('; ')}`);
 
     const top = sel.ranking.slice(0, 5)
@@ -156,7 +166,9 @@ export async function planReinvest(deps, cfg) {
     if (top) log(`Reinvest (${modeLabel}): Rangfolge – ${top}`);
 
     if (!sel.target) {
-        const why = sel.reason === 'no_candidate'
+        const why = cfg.mode === 'pool'
+            ? `gewählter Pool ${cfg.poolId} ist gerade nicht investierbar (Grund siehe oben bzw. unbekannt)`
+            : sel.reason === 'no_candidate'
             ? `kein Pool mit ${cfg.mode === 'pnl' ? 'PnL' : 'Edge'} ≥ 0`
             : 'Gleichstand auch im zweiten Kriterium';
         return skip(sel.reason, `Reinvest (${modeLabel}): ${why} – nichts investiert.`);
