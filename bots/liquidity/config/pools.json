@@ -2521,5 +2521,27 @@
     "tvlExitThreshold": 46000,
     "poolType": "volatil_2",
     "active": false
+  },
+  {
+    "id": "liq-djt-usdc-2",
+    "protocol": "orca",
+    "address": "8jKjdBrsHTHGaghcWW65D8UV1Zwha29bA4sn78PJ27E2",
+    "pair": "DJT/USDC",
+    "tokenA": "DJTu7vi8norVzdVAffgvb39VP7wjKeTsgaMBJrzfxvoF",
+    "tokenB": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "decimalsA": 6,
+    "decimalsB": 6,
+    "feeTier": 2,
+    "tickSpacing": 256,
+    "proactiveTrigger": 0.75,
+    "capitalUSDC": 0,
+    "rangeOverride": {
+      "mode": "fixed",
+      "fixedPct": 3
+    },
+    "tvlWarnThreshold": 67000,
+    "tvlExitThreshold": 34000,
+    "poolType": "rwa",
+    "active": false
   }
 ]

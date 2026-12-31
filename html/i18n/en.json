@@ -762,7 +762,7 @@
   "sliq.premium_badge": "Premium &#128296;",
   "sliq.free_trial_tag": "Try for free",
   "sliq.free_trial_title": "Try Premium for free",
-  "sliq.free_trial_1": "Share your anonymous system data via the Health Monitor – then we will unlock the Premium Service for you free of charge until 31 December 2026.",
+  "sliq.free_trial_1": "Share your anonymous system data via the Health Monitor – then we will unlock the Premium Service for you free of charge.",
   "sliq.free_trial_2": "How: enable {path}. We unlock it manually, so it is neither automatic nor immediate.",
   "sliq.free_trial_path": "Health Monitor → “Share data” tab → “Share monitoring data”",
   "sliq.free_trial_3": "Without an unlock, Premium is paid hourly from your premium wallet (price under “Manage”).",

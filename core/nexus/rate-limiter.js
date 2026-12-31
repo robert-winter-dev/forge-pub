@@ -16,12 +16,19 @@ export class RateLimiter {
      * @param {string} name         API-Name (für Logs)
      * @param {number} maxRequests  Maximale Requests pro Zeitfenster
      * @param {number} windowMs     Zeitfenster in ms (default: 60000 = 1 Minute)
+     * @param {{ maxRequests: number, windowMs: number }|null} [sustained]
+     *   Optional second, longer window that must hold at the same time. A short window alone
+     *   allows its full rate forever; some upstreams also reject on the sustained rate
+     *   (Helius, CORE#002643, KB Core/helius-credit-budget.md).
      */
-    constructor(name, maxRequests, windowMs = 60_000) {
+    constructor(name, maxRequests, windowMs = 60_000, sustained = null) {
         this.name        = name;
         this.maxRequests = maxRequests;
         this.windowMs    = windowMs;
-        this.timestamps  = [];
+        this.sustained   = sustained;
+        this.limits      = sustained ? [{ maxRequests, windowMs }, sustained] : [{ maxRequests, windowMs }];
+        this.keepMs      = Math.max(...this.limits.map(l => l.windowMs));
+        this.timestamps  = [];   // ascending
     }
 
     /**
@@ -38,17 +45,23 @@ export class RateLimiter {
 
     async _wait(accumulatedMs) {
         const now = Date.now();
-        this.timestamps = this.timestamps.filter(t => now - t < this.windowMs);
+        this.timestamps = this.timestamps.filter(t => now - t < this.keepMs);
 
-        if (this.timestamps.length >= this.maxRequests) {
-            const waitMs = this.windowMs - (now - this.timestamps[0]) + 10;
-            if (waitMs > 0) {
-                await new Promise(r => setTimeout(r, waitMs));
-                return this._wait(accumulatedMs + waitMs); // nach Warten erneut prüfen
-            }
+        // Every window must have a free slot; wait for the one that takes longest.
+        let waitMs = 0;
+        for (const { maxRequests, windowMs } of this.limits) {
+            const n = this.timestamps.length;
+            if (n < maxRequests) continue;
+            // Slot is free once the maxRequests-th youngest request has left this window.
+            const blocking = this.timestamps[n - maxRequests];
+            if (now - blocking < windowMs) waitMs = Math.max(waitMs, windowMs - (now - blocking) + 10);
+        }
+        if (waitMs > 0) {
+            await new Promise(r => setTimeout(r, waitMs));
+            return this._wait(accumulatedMs + waitMs); // nach Warten erneut prüfen
         }
 
-        this.timestamps.push(Date.now());
+        this.timestamps.push(now);
         return accumulatedMs;
     }
 
@@ -59,19 +72,31 @@ export class RateLimiter {
      */
     penalize(durationMs) {
         const until = Date.now() + durationMs;
-        this.timestamps = Array(this.maxRequests).fill(until);
+        // Keep the history of the longer window: after a rejection it matters most.
+        const history = this.sustained ? this.timestamps.filter(t => t <= until) : [];
+        this.timestamps = [...history, ...Array(this.maxRequests).fill(until)];
     }
 
     /** Aktuellen Zustand für /health-Endpoint */
     getStats() {
         const now = Date.now();
-        this.timestamps = this.timestamps.filter(t => now - t < this.windowMs);
-        return {
+        const count = (windowMs) => this.timestamps.filter(t => now - t < windowMs).length;
+        const requestsInWindow = count(this.windowMs);
+        const stats = {
             api:              this.name,
-            requestsInWindow: this.timestamps.length,
+            requestsInWindow,
             maxInWindow:      this.maxRequests,
             windowSec:        this.windowMs / 1000,
-            limited:          this.timestamps.length >= this.maxRequests,
+            limited:          requestsInWindow >= this.maxRequests,
         };
+        if (this.sustained) {
+            stats.sustained = {
+                requestsInWindow: count(this.sustained.windowMs),
+                maxInWindow:      this.sustained.maxRequests,
+                windowSec:        this.sustained.windowMs / 1000,
+            };
+            stats.limited ||= stats.sustained.requestsInWindow >= stats.sustained.maxInWindow;
+        }
+        return stats;
     }
 }

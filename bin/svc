@@ -27,7 +27,7 @@ if command -v git >/dev/null 2>&1 \
 else
     FORGE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 fi
-MAINTENANCE_CMD="node ${FORGE_ROOT}/bin/maintenance.js"
+MAINTENANCE_CMD=(node "${FORGE_ROOT}/bin/maintenance.js")
 
 # TAL#001788: sessions from talos (agents) run without sudo (NoNewPrivileges). polkit on
 # business lets the FORGE operator user restart the services such sessions need
@@ -152,13 +152,28 @@ kill_ghosts() {
     return 0
 }
 
+# ── Owner of the data directory (CORE#002669) ────────────────────────────────
+# On the fork the data directory belongs to the service user (forge), while the
+# operator calls this script with their own account. Writing the flag as anyone
+# else fails with EACCES, and root would leave root-owned files behind that the
+# services cannot update. So run maintenance.js as the directory owner.
+DATA_DIR=$(node --input-type=module -e '
+    const { PATHS } = await import(process.argv[1]);
+    process.stdout.write(PATHS.data);
+' "${FORGE_ROOT}/config/paths.js") || { echo "❌ Datenverzeichnis nicht ermittelbar (config/paths.js)"; exit 1; }
+
+DATA_OWNER=$(stat -c %U "$DATA_DIR" 2>/dev/null || echo "")
+if [[ -n "$DATA_OWNER" && "$DATA_OWNER" != "$(id -un)" ]] && [[ $EUID -eq 0 || ! -w "$DATA_DIR" ]]; then
+    MAINTENANCE_CMD=(sudo -u "$DATA_OWNER" "${MAINTENANCE_CMD[@]}")
+fi
+
 # ── Cleanup-Trap (feuert bei jedem Exit: normal, Fehler, Ctrl+C) ─────────────
 
 _CLEANUP_DONE=0
 cleanup() {
     if [[ $_CLEANUP_DONE -eq 0 ]]; then
         _CLEANUP_DONE=1
-        ${MAINTENANCE_CMD} --off 2>/dev/null || true
+        "${MAINTENANCE_CMD[@]}" --off 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
@@ -166,7 +181,14 @@ trap cleanup EXIT
 # ── Maintenance aktivieren ────────────────────────────────────────────────────
 
 echo ""
-${MAINTENANCE_CMD} --on "${ACTION} ${SERVICE}" --minutes 5
+if ! "${MAINTENANCE_CMD[@]}" --on "${ACTION} ${SERVICE}" --minutes 5; then
+    echo ""
+    echo "❌ Wartungsmodus konnte nicht gesetzt werden – ${SERVICE} bleibt unverändert."
+    echo "   ${DATA_DIR} gehört '${DATA_OWNER:-unbekannt}', du bist '$(id -un)'."
+    echo "   Mit sudo-Rechten erneut aufrufen: sudo ${FORGE_ROOT}/bin/svc ${ACTION} ${SERVICE}"
+    _CLEANUP_DONE=1
+    exit 1
+fi
 
 # ── Ghosts VOR der Service-Aktion bereinigen ──────────────────────────────────
 
@@ -199,7 +221,9 @@ ELAPSED=0
 SUCCESS=0
 
 while [[ $ELAPSED -lt $TIMEOUT ]]; do
-    CURRENT=$(systemctl is-active "${SERVICE}" 2>/dev/null || echo "unknown")
+    # is-active exits non-zero for "inactive"/"failed" but still prints the state
+    CURRENT=$(systemctl is-active "${SERVICE}" 2>/dev/null)
+    CURRENT="${CURRENT:-unknown}"
     if [[ "$CURRENT" == "$TARGET" ]]; then
         SUCCESS=1
         break
@@ -214,7 +238,8 @@ done
 
 echo ""
 
-FINAL=$(systemctl is-active "${SERVICE}" 2>/dev/null || echo "unknown")
+FINAL=$(systemctl is-active "${SERVICE}" 2>/dev/null)
+FINAL="${FINAL:-unknown}"
 
 if [[ $SUCCESS -eq 1 ]]; then
     echo "✅  ${SERVICE}: ${FINAL}"

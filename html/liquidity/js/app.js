@@ -963,7 +963,7 @@ function renderOpportunityTable(data) {
         if (!c) return `<span class="text-muted" style="font-size:0.78em">–</span>`;
         const cls = c.value >= 67 ? 'value-good' : c.value <= 33 ? 'value-danger' : '';
         const tip = escHtml(tr('liq.chance.cell_tip', '{met} von {applicable} Signalen positiv', { met: c.met, applicable: c.applicable }));
-        return `<span class="opp-chance-clickable ${cls}" data-pool-id="${pid}" data-chance="${c.value}" style="cursor:pointer" title="${tip}"><span style="text-decoration:underline dotted;text-underline-offset:3px">${c.value}\u202f%</span>${c.edgeOnly ? `<span class="text-muted" style="font-size:0.7em"> ${escHtml(tr('liq.chance.edge_only', 'nur Edge'))}</span>` : ''}</span>`;
+        return `<span class="opp-chance-clickable ${cls}" data-pool-id="${pid}" data-chance="${c.value}" style="cursor:pointer" title="${tip}"><span style="text-decoration:underline dotted;text-underline-offset:3px">${c.value}\u202f%</span></span>`;
     };
 
     // Pool-Filter Select (inline im Header, idempotent)

@@ -18,7 +18,7 @@
  *
  * Rate Limits:
  *   Jupiter: 5 req/s + 55 req/min  (Burst + Gesamt, doppelte Absicherung)
- *   Helius:   8 req/s    (Free Tier: 10/s, 20% Buffer)
+ *   Helius:   6 req/s + 56 req/10s  (Free Tier: 10/s; rejects sustained load earlier, CORE#002643)
  *
  * Telegram-Notifications:
  *   Nur level=error → Telegram. info/warn werden nur in nexus.db gespeichert.
@@ -201,8 +201,13 @@ const orcaV2BackgroundLimiter = new RateLimiter('orcav2-background',
 // Loopscale: kein dokumentiertes Limit → 40 req/min (konservativ, 20% Puffer)
 const loopscaleLimiter = new RateLimiter('loopscale', 40);
 
-// Helius Free Tier: 10 req/s → 8 req/s (20% Sicherheitspuffer), 1-Sekunden-Fenster
-const heliusLimiter    = new RateLimiter('helius',    8, 1_000);
+// Helius Free Tier: documented 10 req/s, but sustained load is rejected earlier. Measured
+// 27.11.-26.12.2026 (CORE#002643): all 37 chains of 429 fell into phases with 71 or more requests
+// in 10 s, none below. The 1 s window alone (8/s) allowed 80 in 10 s. Hence a second window:
+// 56 per 10 s = 20 % below the lowest rejected load. KB Core/helius-credit-budget.md.
+const HELIUS_MAX_RPS   = 6;
+const HELIUS_SUSTAINED = { maxRequests: 56, windowMs: 10_000 };
+const heliusLimiter    = new RateLimiter('helius', HELIUS_MAX_RPS, 1_000, HELIUS_SUSTAINED);
 
 // Fallback-RPC bei erschöpftem Helius-Kontingent (CORE#000814): öffentlicher Solana-RPC,
 // eigener Limiter mit dessen (viel strengeren) Grenzen. Der heliusLimiter bleibt unberührt,
@@ -1326,6 +1331,7 @@ async function handleRpc(req, res, useCache) {
         label,
         3,
         'helius',
+        { beforeRetry: () => heliusLimiter.wait() },   // CORE#002636
     );
 
     const text = await upstream.text();
@@ -1334,7 +1340,7 @@ async function handleRpc(req, res, useCache) {
         console.warn(`[nexus:helius] ← ${upstream.status} | ${label} | Body: ${text.slice(0, 200)}`);
         if (upstream.status === 429) {
             // CORE#000811: Kontingent-Erschöpfung beobachten statt hochrechnen. fetchWithRetry gibt
-            // ein 429 nur nach erschöpften Retries zurück – bei 8 von 10 erlaubten req/s ist ein
+            // ein 429 nur nach erschöpften Retries zurück – innerhalb der Grenzen des heliusLimiter ist ein
             // anhaltendes reines Rate-Limit nicht plausibel, daher zählt auch der Rest als Verdacht
             // (falls Helius den Wortlaut ändert). Zählung getrennt, Rate-Limit-Verhalten unverändert.
             rpcRecord(isBatch ? 'batch' : method, /max usage/i.test(text) ? 'quota_denied' : 'quota_suspect', caller);
@@ -1389,7 +1395,7 @@ const server = app.listen(PORT, HOST, async () => {
     console.log(`[FORGE Nexus] Jupiter:        5 req/s + 55 req/min | Key: ${jupKey}`);
     console.log(`[FORGE Nexus] Kamino:        40 req/min  | Loopscale: 40 req/min`);
     console.log(`[FORGE Nexus] GeckoTerminal:  3 req/min  | kein Key erforderlich`);
-    console.log(`[FORGE Nexus] Helius:         8 req/s    | Key: ${helKey}  → ${HELIUS_RPC_URL.split('?')[0]}`);
+    console.log(`[FORGE Nexus] Helius:         ${HELIUS_MAX_RPS} req/s + ${HELIUS_SUSTAINED.maxRequests} req/${HELIUS_SUSTAINED.windowMs / 1000}s | Key: ${helKey}  → ${HELIUS_RPC_URL.split('?')[0]}`);
     console.log(`[FORGE Nexus] Telegram:       ${tgKey}`);
     // Verwaiste/umbenannte Keys in der Sichtbarkeits-Blockliste sofort melden —
     // sonst greift der Filter still nicht mehr (siehe notify-visibility.js).

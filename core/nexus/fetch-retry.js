@@ -21,13 +21,27 @@ export const UPSTREAM_TIMEOUT_MS = 15_000; // 15s Timeout pro Einzelversuch
 
 const defaultSleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// CORE#002643: what the upstream says about its rejection (body and headers). Without it the
+// journal only shows that there was a 429, not which limit was hit. Reads a clone, so the
+// response stays usable for the caller. Never logs the URL, it carries the API key.
+async function logRateLimitDetail(res, label, warn) {
+    try {
+        const body    = (await res.clone().text()).slice(0, 200).replace(/\s+/g, ' ');
+        const headers = [...res.headers]
+            .filter(([k]) => !['set-cookie', 'date', 'content-type', 'content-length'].includes(k))
+            .map(([k, v]) => `${k}=${v}`).join(' ');
+        warn(`[nexus:ratelimit-detail] ${label} | body: ${body} | headers: ${headers}`);
+    } catch { /* diagnostics must never break the retry chain */ }
+}
+
 /**
  * @param {string} url
  * @param {object} [options]            fetch-Optionen
  * @param {string} [label]              Text für Logzeilen ("POST /v1/…")
  * @param {number} [maxRetries=3]       Wiederholungen nach dem ersten Versuch
  * @param {string|null} [api]           Name für recordUpstream429 (null = nicht zählen)
- * @param {object} [deps]               Nur für Tests: { fetchImpl, sleep, warn, record }
+ * @param {object} [deps]               { beforeRetry } für den Betrieb; { fetchImpl, sleep, warn, record } nur für Tests
+ *   beforeRetry: awaited before every repeated attempt, so retries pass the rate limiter too (CORE#002636)
  */
 export async function fetchWithRetry(url, options = {}, label = '', maxRetries = 3, api = null, deps = {}) {
     const fetchImpl = deps.fetchImpl ?? fetch;
@@ -36,6 +50,8 @@ export async function fetchWithRetry(url, options = {}, label = '', maxRetries =
     const record    = deps.record    ?? recordUpstream429;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        // Outside the try: a failing limiter must not be mistaken for a transient fetch error.
+        if (attempt > 0 && deps.beforeRetry) await deps.beforeRetry();
         try {
             const res = await fetchImpl(url, {
                 ...options,
@@ -44,6 +60,7 @@ export async function fetchWithRetry(url, options = {}, label = '', maxRetries =
 
             if (res.status === 429) {
                 if (api) record(api);   // CORE#001287: jeder 429-Versuch zählt
+                if (api === 'helius') await logRateLimitDetail(res, label, warn);
                 if (attempt === maxRetries) {
                     // CORE#001333: Ende der Kette sichtbar machen (nach maxRetries durchreichen).
                     warn(`[nexus:retry] Retry erschöpft 429 ${label} – ${maxRetries + 1} Versuche ohne Erfolg`);

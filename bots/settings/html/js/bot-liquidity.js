@@ -256,7 +256,7 @@ function _premiumExplainerHtml() {
 }
 
 // LIQ#002025: Hinweis "Kostenlos testen". Ehrlich zum manuellen Ablauf: der Master schaltet
-// Datenteiler von Hand frei (kein Automatismus), befristet bis 31.12.2026.
+// Datenteiler von Hand frei (kein Automatismus), ohne Enddatum (LIQ#002028).
 function _openFreeTrialModal() {
     const mid = 'liquiditybot-free-trial-modal';
     showModal({
@@ -264,7 +264,7 @@ function _openFreeTrialModal() {
         title: tr('sliq.free_trial_title', 'Premium kostenlos testen'),
         body: `
             <p style="margin:0 0 0.6rem;">
-                ${tr('sliq.free_trial_1', 'Teile Deine anonymen Systemdaten über den Health Monitor – dann schalten wir Dir den Premium Service bis zum 31.12.2026 kostenlos frei.')}
+                ${tr('sliq.free_trial_1', 'Teile Deine anonymen Systemdaten über den Health Monitor – dann schalten wir Dir den Premium Service kostenlos frei.')}
             </p>
             <p style="margin:0 0 0.6rem;color:var(--text-muted);">
                 ${tr('sliq.free_trial_2', 'So geht es: {path} aktivieren. Die Freischaltung erfolgt manuell durch uns, nicht automatisch und nicht sofort.', {
